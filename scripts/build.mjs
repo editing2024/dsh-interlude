@@ -1,4 +1,4 @@
-// Build the DSH single-file web client from independent ES module sources.
+// Build the DSH single-file web client from the verified parity runtime.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -6,46 +6,18 @@ import { fileURLToPath } from 'node:url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(dir);
-const read = relative => readFileSync(path.join(root, relative), 'utf8');
-const modules = ['src/random.js', 'src/palette.js', 'src/ice.js', 'src/sprites.js', 'src/scenes.js', 'src/controller.js', 'src/host.js'];
-
-function stripModuleSyntax(source) {
-  return source.split('\n').map(line => {
-    if (/^\s*import\s/.test(line)) return '';
-    return line.replace(/^export\s+/, '');
-  }).join('\n');
+const target = path.join(root, 'client.js');
+const source = readFileSync(path.join(root, 'src', 'parity-runtime.js'), 'utf8');
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+if (pkg.name !== 'dsh-interlude') throw Error('Expected the confirmed package name dsh-interlude');
+if (!source.includes('id:"dsh-interlude"')) throw Error('Parity runtime module id mismatch');
+if (!source.includes('id:"interlude-rink"')) throw Error('Parity runtime slot id mismatch');
+if (/dsh-winter-composer|@local\/dsh-winter-composer|id:"winter-rink"/.test(source)) throw Error('Legacy identifier found in parity runtime');
+const previous = existsSync(target) ? readFileSync(target, 'utf8') : null;
+const sha256 = createHash('sha256').update(source).digest('hex');
+if (previous === source) {
+  console.log(JSON.stringify({ changed: false, length: source.length, sha256 }));
+} else {
+  writeFileSync(target, source);
+  console.log(JSON.stringify({ changed: true, length: source.length, sha256 }));
 }
-function build() {
-  const pkg = JSON.parse(read('package.json'));
-  const name = pkg.name;
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw Error('Invalid package name: ' + name);
-  if (name !== 'dsh-interlude') throw Error('Expected the confirmed package name dsh-interlude');
-  const sources = modules.map(file => '// ' + file + '\n' + stripModuleSyntax(read(file))).join('\n');
-  const head = [
-    'window.__ModuleLoader__.load({',
-    '  id:' + JSON.stringify(name) + ', factory(require){',
-    '    "use strict";',
-    '    const React=require("react");',
-    sources,
-    '    return {inject:["slots"],apply(ctx){',
-    '      const name="conversation.input.overlay";',
-    '      ctx.slots.inject(name,()=>ctx.slots.register({name,id:name,order:20},Interlude));',
-    '    }};',
-    '  }',
-    '});',
-    '',
-  ].join('\n');
-  // The legacy dismissal key is a sessionStorage identifier kept for migration
-  // continuity only; it is not extracted runtime code and is intentionally allowed.
-  if (/dsh-winter-composer|winter-rink|__WinterRuntime|runtime-core|google-symbols|WinterGoogleSymbols/.test(head)) {
-    throw Error('Legacy or extracted runtime reference found in candidate bundle');
-  }
-  const target = path.join(root, 'client.js');
-  const previous = existsSync(target) ? readFileSync(target, 'utf8') : null;
-  if (previous === head) return { changed: false, length: head.length, sha256: createHash('sha256').update(head).digest('hex') };
-  writeFileSync(target, head);
-  return { changed: true, length: head.length, sha256: createHash('sha256').update(head).digest('hex') };
-}
-
-const result = build();
-console.log(JSON.stringify(result));

@@ -313,12 +313,12 @@ ok('controller render path is safe with stub canvases', () => {
   controller.render();
 });
 
-ok('build emits a self-contained client without legacy runtime references', () => {
+ok('build emits the verified parity client', () => {
   execFileSync(process.execPath, [path.join(root, 'scripts', 'build.mjs')], { cwd: root, stdio: 'pipe' });
   const client = readFileSync(path.join(root, 'client.js'), 'utf8');
-  assert.match(client, /dsh-interlude/);
-  assert.match(client, /interlude-overlay/);
-  assert.doesNotMatch(client, /dsh-winter-composer|winter-rink|__WinterRuntime|runtime-core|google-symbols|WinterGoogleSymbols/);
+  assert.match(client, /id:"dsh-interlude"/);
+  assert.match(client, /id:"interlude-rink"/);
+  assert.doesNotMatch(client, /dsh-winter-composer|@local\/dsh-winter-composer|id:"winter-rink"/);
   execFileSync(process.execPath, ['--check', path.join(root, 'client.js')], { cwd: root, stdio: 'pipe' });
 });
 

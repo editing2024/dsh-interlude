@@ -1,6 +1,6 @@
 {
   "name": "dsh-interlude",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A quiet interactive winter scene for the DeepSeek Harness composer while you pause to think.",
   "license": "MIT",
   "type": "module",
@@ -51,7 +51,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "node scripts/build.mjs --check",
-    "test": "node tests/verify.mjs"
+    "test": "node tests/verify.mjs && node tests/parity.mjs"
   },
   "devDependencies": {}
 }
