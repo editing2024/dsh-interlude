@@ -5,6 +5,10 @@ import {
   isEditableElement, editorText, getEditor, emptyDraft, isDismissTarget,
 } from '../src/controller.js';
 import { AtlasEngine, TOP_EXTENSION, ICE_HEIGHT, STAGE_WIDTH } from '../src/engine.js';
+import {
+  SETTINGS_KEY, DEFAULT_SETTINGS, SETTINGS_LIMITS,
+  normalizeSettings, readStoredSettings, createSettingsStore,
+} from '../src/settings.js';
 
 let passed = 0;
 function ok(name, fn) {
@@ -93,10 +97,13 @@ ok('timing contract matches the observed idle/freeze/thaw durations', () => {
   assert.deepEqual(TIMING, { idleMs: 6000, freezeMs: 5500, thawMs: 800, framesPerSecond: 30 });
 });
 
-ok('editable detection covers contenteditable, textarea, input and role=textbox', () => {
+ok('editable detection covers contenteditable, textarea, text inputs and role=textbox', () => {
   assert.equal(isEditableElement(fakeEditable('')), true);
   assert.equal(isEditableElement({ tagName: 'TEXTAREA', value: '' }), true);
   assert.equal(isEditableElement({ tagName: 'INPUT', value: '' }), true);
+  assert.equal(isEditableElement({ tagName: 'INPUT', type: 'search', value: '' }), true);
+  assert.equal(isEditableElement({ tagName: 'INPUT', type: 'checkbox', getAttribute: () => 'checkbox' }), false);
+  assert.equal(isEditableElement({ tagName: 'INPUT', type: 'range', getAttribute: () => 'range' }), false);
   assert.equal(isEditableElement({ tagName: 'DIV', getAttribute: () => 'textbox' }), true);
   assert.equal(isEditableElement({ tagName: 'DIV' }), false);
   assert.equal(isEditableElement(null), false);
@@ -132,11 +139,10 @@ ok('modifier keys never wake the scene by themselves', () => {
   assert.equal(MODIFIER_KEYS.has('Enter'), false);
 });
 
-ok('hover starts the 6000ms idle timer, then 5500ms freeze reaches frozen', () => {
+ok('mounting arms the idle timer; 6000ms idle then 5500ms freeze reaches frozen', () => {
   const { controller, env } = makeController();
   controller.start();
   assert.equal(controller.phase, 'waiting');
-  controller.hoverActivity();
   env.pump(5999);
   assert.equal(controller.phase, 'waiting');
   env.pump(16);
@@ -148,80 +154,62 @@ ok('hover starts the 6000ms idle timer, then 5500ms freeze reaches frozen', () =
   assert.equal(controller.freezeProgress, 1);
 });
 
-ok('a non-empty draft keeps rearming and blocks freezing until cleared', () => {
-  const editor = fakeEditable('draft');
-  const { controller, env } = makeController({ editables: [editor] });
-  controller.setPreferredEditor(editor);
-  controller.start();
-  controller.hoverActivity();
-  env.pump(12000);
-  assert.equal(controller.phase, 'waiting');
-  assert.notEqual(controller.idleTimer, undefined);
-  editor.textContent = '';
-  env.pump(7000);
-  assert.notEqual(controller.phase, 'waiting');
-});
-
-ok('hover pause freezes actor time and dims; leaving resumes both', () => {
-  const { controller, env } = makeController();
-  controller.start();
-  controller.hoverActivity();
-  env.pump(6000 + 5500);
-  assert.equal(controller.phase, 'frozen');
-  const before = controller.sceneTime;
-  assert.equal(controller.isPaused, true);
-  env.pump(500);
-  assert.equal(controller.sceneTime, before);
-  assert.ok(controller.dimLevel > 0.9);
-  controller.hoverLeave();
-  assert.equal(controller.isPaused, false);
-  env.pump(200);
-  assert.ok(controller.sceneTime > before);
-  assert.ok(controller.dimLevel < 0.2);
-});
-
-ok('unhovered freezing advances scene time like the original runtime step()', () => {
-  const { controller, env } = makeController();
-  controller.start();
-  controller.hoverActivity();
-  env.pump(6000);
-  assert.equal(controller.phase, 'freezing');
-  controller.hoverLeave();
-  env.pump(5500);
-  assert.equal(controller.phase, 'frozen');
-  assert.ok(controller.sceneTime > 5, 'sceneTime should advance during freezing');
-});
-
-ok('dim classes follow hover pause immediately', () => {
+ok('hover dims and pauses the scene without resetting the idle timer', () => {
   const { controller, env } = makeController();
   const lake = { classList: { state: {}, toggle(name, on) { this.state[name] = on; } } };
   const actor = { classList: { state: {}, toggle(name, on) { this.state[name] = on; } } };
   controller.lakeCanvas = lake;
   controller.actorCanvas = actor;
   controller.start();
+  env.pump(3000);
   controller.hoverActivity();
-  env.pump(6000);
+  env.pump(2999);
+  assert.equal(controller.phase, 'waiting');
+  env.pump(16);
   assert.equal(controller.phase, 'freezing');
+  assert.equal(controller.isPaused, true);
   assert.equal(lake.classList.state['is-dimmed'], true);
   assert.equal(actor.classList.state['is-dimmed'], true);
+  const before = controller.sceneTime;
+  env.pump(500);
+  assert.equal(controller.sceneTime, before, 'scene clock pauses while hovered');
+  assert.ok(controller.dimLevel > 0.9);
   controller.hoverLeave();
+  assert.equal(controller.phase, 'freezing');
+  assert.equal(controller.isPaused, false);
+  env.pump(16);
   assert.equal(lake.classList.state['is-dimmed'], false);
-  assert.equal(actor.classList.state['is-dimmed'], false);
+  assert.ok(controller.sceneTime > before, 'scene clock resumes after leaving');
+  env.pump(5200);
+  assert.equal(controller.phase, 'frozen');
 });
 
-ok('idle timer arms on mount without click or hover, matching Google AI Studio', () => {
-  const { controller, env } = makeController();
+ok('a non-empty draft pauses triggering until cleared, then re-arms', () => {
+  const editor = fakeEditable('draft');
+  const { controller, env } = makeController({ editables: [editor] });
+  controller.setPreferredEditor(editor);
   controller.start();
-  env.pump(6000);
+  env.pump(12000);
+  assert.equal(controller.phase, 'waiting');
+  assert.equal(controller.idleTimer, undefined);
+  editor.textContent = '';
+  controller.draftChanged();
+  assert.notEqual(controller.idleTimer, undefined);
+  env.pump(5999);
+  assert.equal(controller.phase, 'waiting');
+  env.pump(16);
   assert.equal(controller.phase, 'freezing');
 });
 
-ok('wake from frozen melts in 800ms and blocks refreeze while pointer stays', () => {
-  const { controller, env, renderer } = makeController();
+ok('typing while frozen thaws in 800ms; cleared draft re-arms after idle, non-empty stays hidden', () => {
+  const editor = fakeEditable('');
+  const { controller, env } = makeController({ editables: [editor] });
+  controller.setPreferredEditor(editor);
   controller.start();
-  controller.hoverActivity();
   env.pump(6000 + 5500);
-  controller.pointerDownInCard({ x: 1, y: 1 });
+  assert.equal(controller.phase, 'frozen');
+  editor.textContent = '冬';
+  controller.wake('typing');
   assert.equal(controller.phase, 'thawing');
   env.pump(784);
   assert.equal(controller.phase, 'thawing');
@@ -229,32 +217,83 @@ ok('wake from frozen melts in 800ms and blocks refreeze while pointer stays', ()
   assert.equal(controller.phase, 'waiting');
   assert.equal(controller.freezeProgress, 0);
   assert.equal(controller.thawProgress, 0);
-  assert.equal(controller.blockRearmUntilLeave, true);
-  assert.equal(controller.idleTimer, undefined);
-  assert.ok(renderer.calls.some((call) => call.reset === true));
-  controller.hoverLeave();
-  controller.hoverActivity();
-  assert.equal(controller.idleTimer, undefined);
-  controller.hoverLeave();
-  assert.notEqual(controller.idleTimer, undefined);
+  env.pump(15000);
+  assert.equal(controller.phase, 'waiting', 'non-empty draft keeps scene hidden');
+  editor.textContent = '';
+  controller.draftChanged();
+  env.pump(5999);
+  assert.equal(controller.phase, 'waiting');
+  env.pump(16);
+  assert.equal(controller.phase, 'freezing');
 });
 
-ok('wake while waiting only rearms and never skips the idle delay', () => {
+ok('send-like programmatic draft clear re-arms idle so the scene returns while a task runs', () => {
+  const editor = fakeEditable('');
+  const { controller, env } = makeController({ editables: [editor] });
+  controller.setPreferredEditor(editor);
+  controller.start();
+  env.pump(6000 + 5500);
+  assert.equal(controller.phase, 'frozen');
+  editor.textContent = '跑任务';
+  controller.wake('typing');
+  env.pump(800);
+  assert.equal(controller.phase, 'waiting');
+  assert.equal(controller.idleTimer, undefined, 'non-empty draft keeps the scene hidden');
+  env.pump(1500);
+  // Lexical clears the editor programmatically on send: the DOM text is gone
+  // but no native input event fires. The host draft observer reports it here.
+  editor.textContent = '';
+  assert.equal(controller.phase, 'waiting');
+  controller.draftChanged();
+  assert.notEqual(controller.idleTimer, undefined, 'observer notification arms the idle timer');
+  env.pump(5999);
+  assert.equal(controller.phase, 'waiting');
+  env.pump(16);
+  assert.equal(controller.phase, 'freezing');
+  env.pump(5500);
+  assert.equal(controller.phase, 'frozen', 'scene returns while the task is still running');
+  const before = controller.sceneTime;
+  controller.draftChanged();
+  env.pump(500);
+  assert.equal(controller.phase, 'frozen', 'stray draft checks never hide a visible scene');
+  assert.ok(controller.sceneTime > before, 'scene clock keeps running during the working state');
+});
+
+ok('wake while waiting with an empty draft never resets or skips the idle delay', () => {
   const { controller, env } = makeController();
   controller.start();
-  controller.hoverActivity();
   env.pump(3000);
   controller.wake('keyboard');
-  env.pump(3000);
-  assert.equal(controller.phase, 'waiting');
   env.pump(3000);
   assert.equal(controller.phase, 'freezing');
 });
 
-ok('dismiss writes both storage keys and suppresses the scene after reload', () => {
+ok('typing events only wake the scene when the draft is in the composer editor', () => {
+  const editor = fakeEditable('');
+  const { controller, env, renderer } = makeController({ editables: [editor] });
+  controller.setPreferredEditor(editor);
+  controller.start();
+  env.pump(6000 + 5500);
+  assert.equal(controller.phase, 'frozen');
+  controller.pointerDownInCard({ x: 10, y: 10 });
+  assert.equal(controller.phase, 'frozen', 'clicks do not dismiss the scene');
+  env.pump(300);
+  assert.ok(controller.sceneTime > 5);
+  editor.textContent = '字';
+  controller.wake('typing');
+  assert.equal(controller.phase, 'thawing');
+  env.pump(900);
+  assert.equal(controller.phase, 'waiting');
+  assert.ok(renderer.calls.some((call) => call.reset === true));
+  assert.equal(controller.idleTimer, undefined, 'non-empty draft stays hidden after thaw');
+  editor.textContent = '';
+  controller.draftChanged();
+  assert.notEqual(controller.idleTimer, undefined, 'cleared draft arms idle again');
+});
+
+ok('dismiss writes both storage keys, suppresses reloads, and undismiss restores triggering', () => {
   const { controller, env, store } = makeController();
   controller.start();
-  controller.hoverActivity();
   env.pump(6000 + 5500);
   controller.dismiss();
   assert.equal(controller.phase, 'dismissed');
@@ -264,72 +303,159 @@ ok('dismiss writes both storage keys and suppresses the scene after reload', () 
   assert.equal(controller.phase, 'dismissed');
   const reloaded = makeController({ initialStore: [['ais_frozen_lake_dismissed', 'true']] });
   assert.equal(reloaded.controller.dismissed, true);
+  controller.undismiss();
+  assert.equal(controller.dismissed, false);
+  assert.equal(store.has('ais_frozen_lake_dismissed'), false);
+  assert.equal(store.has('dsh-interlude:dismissed'), false);
+  assert.equal(controller.phase, 'waiting');
+  env.pump(5999);
+  assert.equal(controller.phase, 'waiting');
+  env.pump(16);
+  assert.equal(controller.phase, 'freezing');
 });
 
 ok('reduced motion enters frozen immediately after the idle delay', () => {
   const { controller, env } = makeController({ controller: { reduceMotion: true } });
   controller.start();
-  controller.hoverActivity();
   env.pump(6000);
   assert.equal(controller.phase, 'frozen');
   assert.equal(controller.freezeProgress, 1);
 });
 
-ok('forced colors reset an active scene back to waiting', () => {
-  const { controller, env } = makeController();
+ok('forced colors preference never blocks or resets the scene', () => {
+  const { controller, env } = makeController({ controller: { forcedColors: true } });
   controller.start();
-  controller.hoverActivity();
-  env.pump(6000 + 5500);
-  assert.equal(controller.phase, 'frozen');
-  controller.setForcedColors(true);
-  assert.equal(controller.phase, 'waiting');
-  assert.equal(controller.forcedColors, true);
-});
-
-ok('visibility loss cancels timers and frames until visible again', () => {
-  const { controller, env } = makeController();
-  controller.start();
-  controller.hoverActivity();
-  env.pump(3000);
-  controller.setVisible(false);
-  env.pump(10000);
-  assert.equal(controller.phase, 'waiting');
-  controller.setVisible(true);
   env.pump(6000);
   assert.equal(controller.phase, 'freezing');
+  env.pump(5500);
+  assert.equal(controller.phase, 'frozen');
+  controller.setForcedColors(true);
+  assert.equal(controller.phase, 'frozen');
+  controller.setForcedColors(false);
+  env.pump(300);
+  assert.equal(controller.phase, 'frozen');
+});
+
+ok('visibility and intersection changes neither cancel nor reset the scene', () => {
+  const { controller, env } = makeController();
+  controller.start();
+  env.pump(3000);
+  controller.setVisible(false);
+  controller.setIntersecting(false);
+  env.pump(3000);
+  assert.equal(controller.phase, 'freezing');
+  controller.setVisible(true);
+  controller.setIntersecting(true);
+  env.pump(1000);
+  assert.equal(controller.phase, 'freezing', 'state continues instead of restarting the timer');
+});
+
+ok('enable toggle cancels timers and re-enabling re-arms the idle delay', () => {
+  const { controller, env } = makeController();
+  controller.start();
+  env.pump(2000);
+  controller.applyConfig({ enabled: false });
+  assert.equal(controller.phase, 'waiting');
+  assert.equal(controller.idleTimer, undefined);
+  env.pump(10000);
+  assert.equal(controller.phase, 'waiting');
+  controller.applyConfig({ enabled: true });
+  assert.notEqual(controller.idleTimer, undefined);
+  env.pump(5999);
+  assert.equal(controller.phase, 'waiting');
+  env.pump(16);
+  assert.equal(controller.phase, 'freezing');
+});
+
+ok('changing idleMs while waiting reschedules the idle timer', () => {
+  const { controller, env } = makeController();
+  controller.start();
+  env.pump(1000);
+  controller.applyConfig({ idleMs: 2000 });
+  env.pump(1999);
+  assert.equal(controller.phase, 'waiting');
+  env.pump(16);
+  assert.equal(controller.phase, 'freezing');
+});
+
+ok('changing freezeMs during freezing applies immediately', () => {
+  const { controller, env } = makeController();
+  controller.start();
+  env.pump(6000);
+  assert.equal(controller.phase, 'freezing');
+  controller.applyConfig({ freezeMs: 1000 });
+  env.pump(992);
+  assert.equal(controller.phase, 'freezing');
+  env.pump(32);
+  assert.equal(controller.phase, 'frozen');
 });
 
 ok('scene rotation advances when the current clip reaches its duration', () => {
   const { controller, env } = makeController();
   controller.start();
-  controller.hoverActivity();
   env.pump(6000 + 5500);
-  controller.hoverLeave();
   env.pump(35000);
-  assert.equal(controller.sceneName, 'fish');
-  assert.ok(controller.sceneTime >= 34 && controller.sceneTime < 35);
+  assert.equal(controller.sceneName, 'kite');
+  assert.ok(controller.sceneTime >= 0 && controller.sceneTime < 6);
 });
 
 ok('theme changes reach the renderer without disturbing the phase', () => {
   const { controller, env, renderer } = makeController();
   controller.start();
-  controller.hoverActivity();
   env.pump(6000 + 5500);
   controller.setTheme('light');
   const last = renderer.calls[renderer.calls.length - 1];
   assert.equal(last.theme, 'light');
+  assert.equal(controller.theme, 'light');
+  env.pump(16);
   assert.equal(controller.phase, 'frozen');
 });
 
 ok('dispose cancels all pending work', () => {
   const { controller, env } = makeController();
   controller.start();
-  controller.hoverActivity();
   env.pump(3000);
   controller.dispose();
   env.pump(20000);
   assert.equal(controller.phase, 'waiting');
   assert.equal(env.rafs.size, 0);
+});
+
+ok('settings defaults, clamping and rounding are validated', () => {
+  assert.deepEqual({ ...DEFAULT_SETTINGS }, { enabled: true, idleMs: 6000, freezeMs: 5500 });
+  assert.deepEqual(normalizeSettings(null), { enabled: true, idleMs: 6000, freezeMs: 5500 });
+  assert.deepEqual(normalizeSettings({ enabled: false, idleMs: 123, freezeMs: 999999 }),
+    { enabled: false, idleMs: SETTINGS_LIMITS.idleMs.min, freezeMs: SETTINGS_LIMITS.freezeMs.max });
+  assert.equal(normalizeSettings({ idleMs: 2345 }).idleMs, 2500);
+  assert.equal(normalizeSettings({ freezeMs: 'abc' }).freezeMs, 5500);
+  assert.equal(normalizeSettings({ enabled: 'no' }).enabled, true);
+});
+
+ok('settings store persists, notifies on change and resets to defaults', () => {
+  const backing = new Map();
+  const storage = {
+    getItem: (key) => (backing.has(key) ? backing.get(key) : null),
+    setItem: (key, value) => { backing.set(key, String(value)); },
+  };
+  const store = createSettingsStore(storage);
+  assert.deepEqual(store.get(), { ...DEFAULT_SETTINGS });
+  const seen = [];
+  const unsubscribe = store.subscribe((value) => seen.push(value));
+  store.update({ idleMs: 8000 });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].idleMs, 8000);
+  assert.deepEqual(JSON.parse(backing.get(SETTINGS_KEY)), { enabled: true, idleMs: 8000, freezeMs: 5500 });
+  store.update({ idleMs: 8000 });
+  assert.equal(seen.length, 1, 'unchanged update must not notify');
+  const reloaded = createSettingsStore(storage);
+  assert.equal(reloaded.get().idleMs, 8000);
+  store.reset();
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen[1], { ...DEFAULT_SETTINGS });
+  assert.deepEqual(readStoredSettings(storage), { ...DEFAULT_SETTINGS });
+  unsubscribe();
+  store.update({ idleMs: 3000 });
+  assert.equal(seen.length, 2);
 });
 
 function recordingCanvas() {
@@ -398,4 +524,4 @@ ok('resident frames are native 1:1, anchored to the stage bottom-right corner', 
   assert.ok(cmds.some((c) => c.op === 'scale' && c.args[0] === -1 && c.args[1] === 1));
 });
 
-console.log(`verify: ${passed} checks passed`);
+console.log('verify: ' + passed + ' checks passed');

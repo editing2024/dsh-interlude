@@ -38,6 +38,7 @@ function loadAssets() {
 }
 
 const controller = moduleSource('controller.js');
+const settings = moduleSource('settings.js');
 const engine = moduleSource('engine.js');
 const host = moduleSource('host.js');
 const assetsLiteral = JSON.stringify(loadAssets());
@@ -50,12 +51,30 @@ const client = `window.__ModuleLoader__.load({
     const ASSETS = ${assetsLiteral};
 
 ${controller}
+${settings}
 ${engine}
 ${host}
 
     return { inject: ["slots"], apply(ctx) {
       const name = "conversation.input.overlay";
       ctx.slots.inject(name, () => ctx.slots.register({ name, id: "interlude-rink", order: 20 }, Interlude));
+      const settingsName = "settings.section";
+      ctx.slots.inject(settingsName, () => ctx.slots.register({ name: settingsName, id: "interlude", order: 36, label: () => "间奏 / Interlude" }, InterludeSettings));
+      const iconName = "settings.section.icon";
+      ctx.slots.inject(iconName, () => ctx.slots.register({ name: iconName, id: "interlude" }, InterludeIcon));
+      const attachSettingsStyle = () => {
+        if (typeof document === "undefined" || !document.head) return undefined;
+        let node = document.getElementById("dsh-interlude-settings-style");
+        if (!node) {
+          node = document.createElement("style");
+          node.id = "dsh-interlude-settings-style";
+          node.textContent = SETTINGS_STYLE;
+          document.head.appendChild(node);
+        }
+        return () => { const current = document.getElementById("dsh-interlude-settings-style"); if (current) current.remove(); };
+      };
+      if (typeof ctx.effect === "function") ctx.effect(attachSettingsStyle, "dsh-interlude: settings styles");
+      else attachSettingsStyle();
     }};
   }
 });

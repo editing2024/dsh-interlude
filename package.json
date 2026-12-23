@@ -1,6 +1,6 @@
 {
   "name": "dsh-interlude",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "A quiet interactive winter scene for the DeepSeek Harness composer while you pause to think.",
   "license": "MIT",
   "type": "module",
@@ -41,7 +41,8 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     }
   },

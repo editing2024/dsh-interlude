@@ -11,7 +11,8 @@ export const TIMING = Object.freeze({
 
 export const MODIFIER_KEYS = new Set(['Alt', 'CapsLock', 'Control', 'Meta', 'Shift', 'Tab']);
 
-const EDITABLE_SELECTOR = '[contenteditable]:not([contenteditable=false]),[role=textbox]';
+const EDITABLE_SELECTOR = 'textarea,[contenteditable]:not([contenteditable=false]),[role=textbox],input[type=text],input[type=search],input[type=url],input[type=tel],input[type=email],input[type=password],input[type=number],input:not([type])';
+const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number', '']);
 const DISMISS_KEY = 'ais_frozen_lake_dismissed';
 const COMPAT_DISMISS_KEY = 'dsh-interlude:dismissed';
 
@@ -35,9 +36,14 @@ function clamp01(value) {
 
 export function isEditableElement(element) {
   if (!element || typeof element !== 'object') return false;
-  if (element.isContentEditable) return true;
+  if (element.isContentEditable === true) return true;
   const tag = typeof element.tagName === 'string' ? element.tagName.toLowerCase() : '';
-  if (tag === 'textarea' || tag === 'input') return true;
+  if (tag === 'textarea') return true;
+  if (tag === 'input') {
+    const raw = typeof element.getAttribute === 'function' ? element.getAttribute('type') : element.type;
+    const type = String(raw || 'text').toLowerCase();
+    return TEXT_INPUT_TYPES.has(type);
+  }
   return !!(element.getAttribute && element.getAttribute('role') === 'textbox');
 }
 
@@ -85,6 +91,7 @@ export class InterludeController {
     this.root = root;
     this.card = options.card || (root && typeof root.closest === 'function' ? root.closest('[data-composer-card]') : null);
     this.timing = { ...TIMING, ...(options.timing || {}) };
+    this.enabled = options.enabled !== false;
     this.env = options.env || browserEnv();
     this.random = typeof options.random === 'function' ? options.random : Math.random;
     this.renderer = options.renderer || null;
@@ -109,7 +116,6 @@ export class InterludeController {
     this.intersecting = true;
     this.isHovered = false;
     this.isPointerInside = false;
-    this.blockRearmUntilLeave = false;
     this.isPaused = false;
     this.dimLevel = 0;
     this.freezeProgress = 0;
@@ -132,15 +138,15 @@ export class InterludeController {
   // Backward-compatible read-only name for diagnostics and older tests.
   get state() { return this.phase; }
 
+  // Only an explicit disable (settings or the user's close button) or a
+  // zero-sized stage keeps the scene asleep. Visibility, viewport position,
+  // pointer state and colour preferences never suppress it.
   active() {
-    return !this.disposed && this.width > 0 && this.height > 0 && this.intersecting && this.visible && !this.forcedColors;
+    return !this.disposed && this.enabled && this.width > 0 && this.height > 0;
   }
 
   canScheduleIdle() {
-    // Original runtime arms the 6s idle timer on mount without any click or hover;
-    // after a thaw it only defers rearming while the pointer remains inside the card.
-    return this.phase === 'waiting' && this.active() && !this.dismissed &&
-      !(this.blockRearmUntilLeave && this.isPointerInside);
+    return this.phase === 'waiting' && this.active() && !this.dismissed;
   }
 
   canIdle() {
@@ -168,13 +174,26 @@ export class InterludeController {
     this.idleTimer = this.env.setTimeout(() => {
       this.idleTimer = undefined;
       if (!this.canScheduleIdle()) return;
-      if (!emptyDraft(this.card, this.preferredEditor)) { this.scheduleIdle(1000); return; }
+      // A non-empty draft pauses triggering; draftChanged() re-arms once it clears.
+      if (!emptyDraft(this.card, this.preferredEditor)) return;
       this.beginFreeze();
     }, delay);
   }
 
   rearmIdle() {
-    if (this.phase === 'waiting') this.scheduleIdle();
+    this.draftChanged();
+  }
+
+  // Called whenever the composer draft changes. Empty draft arms the idle
+  // timer; any content clears it so the scene stays hidden while writing.
+  draftChanged() {
+    if (this.phase !== 'waiting' || this.disposed) return;
+    if (this.dismissed || !this.enabled) { this.clearIdleTimer(); return; }
+    if (this.canIdle()) {
+      if (this.idleTimer === undefined) this.scheduleIdle();
+    } else {
+      this.clearIdleTimer();
+    }
   }
 
   beginFreeze() {
@@ -220,6 +239,8 @@ export class InterludeController {
 
     const delta = this.lastFrameAt === null ? 1000 / 60 : Math.max(0, now - this.lastFrameAt);
     this.lastFrameAt = now;
+    // Hovering the composer fades the scene down, exactly like the original
+    // runtime; leaving lets it fade back in without restarting anything.
     const targetDim = this.isPaused ? 1 : 0;
     this.dimLevel = targetDim > this.dimLevel
       ? Math.min(targetDim, this.dimLevel + delta / 180)
@@ -233,7 +254,7 @@ export class InterludeController {
       }
     }
     // The original runtime calls controller.step(dt/1000) throughout freezing
-    // and frozen, pausing only while hovered; the atlas advances on the same clock.
+    // and frozen; the atlas advances on the same clock.
     if ((this.phase === 'freezing' || this.phase === 'frozen') && !this.isPaused && !this.reduceMotion) {
       this.sceneTime += delta / 1000;
       const duration = this.renderer ? this.renderer.duration(this.sceneName) : Infinity;
@@ -280,6 +301,7 @@ export class InterludeController {
     this.root.dataset.interludePhase = this.phase;
     this.root.dataset.interludeTheme = this.theme;
     this.root.dataset.interludeScene = this.sceneName;
+    this.root.dataset.interludeEnabled = this.enabled ? 'true' : 'false';
     if (this.root.classList) this.root.classList.toggle('is-light', this.theme === 'light');
     if (this.lakeCanvas && this.lakeCanvas.classList) {
       this.lakeCanvas.classList.toggle('is-dimmed', this.isPaused);
@@ -287,8 +309,8 @@ export class InterludeController {
     if (this.actorCanvas && this.actorCanvas.classList) {
       this.actorCanvas.classList.toggle('is-dimmed', this.isPaused);
     }
-    const showClose = (this.phase === 'freezing' || this.phase === 'frozen') && !this.dismissed &&
-      (this.noHover || this.isPointerInside);
+    const showClose = this.enabled && !this.dismissed &&
+      (this.phase === 'freezing' || this.phase === 'frozen');
     if (this.closeButton && this.closeButton.classList) this.closeButton.classList.toggle('is-visible', showClose);
     if (this.refract && this.refract.style) {
       const strength = Math.max(0, this.freezeProgress * (1 - this.thawProgress) - (this.isPaused ? 0.45 : 0));
@@ -310,40 +332,44 @@ export class InterludeController {
     this.sceneTime = 0;
     this.dimLevel = 0;
     this.isPaused = false;
-    this.blockRearmUntilLeave = true;
     if (this.renderer) this.renderer.reset();
     this.setPhase('waiting');
   }
 
+  // Typing in the composer is the one user action that dismisses the scene.
   wake(source, coords) {
-    if (this.phase === 'waiting' || this.phase === 'dismissed') {
-      this.rearmIdle();
+    if (this.phase === 'waiting') {
+      this.draftChanged();
       return;
     }
+    if (this.phase === 'dismissed' || !this.enabled) return;
     if (this.phase !== 'thawing') this.beginThaw(coords);
   }
 
+  // Pointer presence dims and pauses a visible scene, mirroring the original
+  // hover treatment. It never cancels the idle timer, resets the draft or
+  // starts thawing the scene.
   hoverActivity() {
     this.isHovered = true;
     this.isPointerInside = true;
-    if (this.phase === 'waiting') this.rearmIdle();
-    if ((this.phase === 'freezing' || this.phase === 'frozen') && !this.isPaused) this.isPaused = true;
-    this.updateUi();
+    if ((this.phase === 'freezing' || this.phase === 'frozen') && !this.isPaused) {
+      this.isPaused = true;
+      this.updateUi();
+    }
   }
 
   hoverLeave() {
     this.isHovered = false;
     this.isPointerInside = false;
-    this.isPaused = false;
-    if (this.phase === 'waiting') this.scheduleIdle();
-    else this.syncAnimation();
-    this.updateUi();
+    if (this.isPaused) {
+      this.isPaused = false;
+      this.updateUi();
+    }
   }
 
   pointerDownInCard(coords) {
-    this.isHovered = true;
     this.isPointerInside = true;
-    this.wake('pointer', coords);
+    if (coords) this.lastPointerPoint = coords;
   }
 
   setPreferredEditor(element) { this.preferredEditor = element; }
@@ -358,25 +384,72 @@ export class InterludeController {
 
   setReducedMotion(value) { this.reduceMotion = !!value; }
 
+  // Colour / animation / visibility preferences must never hide the scene.
   setForcedColors(value) {
     this.forcedColors = !!value;
-    if (this.forcedColors && this.phase !== 'waiting' && this.phase !== 'dismissed') this.resetAfterThaw();
-    else this.syncAnimation();
   }
 
   setVisible(value) {
     this.visible = !!value;
-    this.syncAnimation();
   }
 
   setIntersecting(value) {
     this.intersecting = !!value;
-    this.syncAnimation();
   }
 
   setNoHover(value) {
     this.noHover = !!value;
     this.updateUi();
+  }
+
+  applyConfig(next = {}) {
+    const wasEnabled = this.enabled;
+    const previousIdle = this.timing.idleMs;
+    if (typeof next.enabled === 'boolean') this.enabled = next.enabled;
+    if (Number.isFinite(next.idleMs)) this.timing.idleMs = Math.max(1, next.idleMs);
+    if (Number.isFinite(next.freezeMs)) this.timing.freezeMs = Math.max(1, next.freezeMs);
+
+    if (!this.enabled) {
+      this.cancelFrames();
+      this.clearIdleTimer();
+      if (this.phase !== 'waiting' && this.phase !== 'dismissed') {
+        this.freezeProgress = 0;
+        this.thawProgress = 0;
+        this.sceneTime = 0;
+        this.dimLevel = 0;
+        this.isPaused = false;
+        if (this.renderer) this.renderer.reset();
+        this.phase = 'waiting';
+        this.updateUi();
+        this.onPhaseChange('waiting');
+      } else {
+        this.updateUi();
+      }
+      return;
+    }
+
+    if (!wasEnabled) {
+      this.syncAnimation();
+      this.updateUi();
+      return;
+    }
+    if (this.timing.idleMs !== previousIdle && this.phase === 'waiting' && this.canIdle()) {
+      this.clearIdleTimer();
+      this.scheduleIdle();
+    }
+    this.updateUi();
+  }
+
+  undismiss() {
+    this.dismissed = false;
+    this.writeStorage(DISMISS_KEY, false);
+    this.writeStorage(COMPAT_DISMISS_KEY, false);
+    if (this.phase === 'dismissed') {
+      this.phase = 'waiting';
+      this.updateUi();
+      this.onPhaseChange('waiting');
+      this.syncAnimation();
+    }
   }
 
   dismiss() {
@@ -399,7 +472,24 @@ export class InterludeController {
 
   syncSize() {
     if (!this.card || !this.root) return;
-    if (this.root.style && this.card.clientHeight) this.root.style.height = `${this.card.clientHeight}px`;
+    const rootStyle = this.root.style;
+    if (rootStyle && this.card.clientHeight) rootStyle.height = `${this.card.clientHeight}px`;
+
+    // If the slot wrapper is not itself the composer card, pin the overlay to
+    // the resolved card's box so custom DOM wrappers still line up.
+    const offsetParent = this.root.offsetParent;
+    if (offsetParent && offsetParent !== this.card && rootStyle &&
+        typeof offsetParent.getBoundingClientRect === 'function' &&
+        typeof this.card.getBoundingClientRect === 'function') {
+      const parentRect = offsetParent.getBoundingClientRect();
+      const cardRect = this.card.getBoundingClientRect();
+      if (cardRect.width > 0 && cardRect.height > 0 && parentRect) {
+        rootStyle.left = `${Math.round(cardRect.left - parentRect.left)}px`;
+        rootStyle.top = `${Math.round(cardRect.top - parentRect.top)}px`;
+        rootStyle.width = `${Math.round(cardRect.width)}px`;
+      }
+    }
+
     let width = 0;
     let height = 0;
     if (typeof this.root.getBoundingClientRect === 'function') {
@@ -430,13 +520,13 @@ export class InterludeController {
   start() {
     if (this.running || !this.card || !this.root) return;
     this.running = true;
+    this.syncSize();
     if (this.dismissed) {
       this.phase = 'dismissed';
       this.updateUi();
       this.onPhaseChange('dismissed');
       return;
     }
-    this.syncSize();
     this.syncAnimation();
   }
 
