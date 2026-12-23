@@ -621,7 +621,9 @@ class AtlasEngine {
     if (!iceCtx) return;
     iceCtx.clearRect(0, 0, width, height);
     iceCtx.globalCompositeOperation = 'source-over';
-    iceCtx.drawImage(this.iceImage, 0, height - ICE_HEIGHT, width, ICE_HEIGHT);
+    // ice.png is the full rounded card surface (1220x132); stretch it to the
+    // real card height so the ice always covers the entire composer input.
+    iceCtx.drawImage(this.iceImage, 0, 0, width, height);
     if (freezeProgress < 1 && this.frostLuminance) {
       if (!this.maskSurface) this.maskSurface = this.canvasFactory();
       this.maskSurface.width = MASK_WIDTH;

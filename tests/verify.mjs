@@ -393,7 +393,7 @@ ok('resident frames are native 1:1, anchored to the stage bottom-right corner', 
   assert.equal(lake.length, 1);
   assert.deepEqual(lake[0].args.slice(1), [0, 0]);
   const ice = engine.iceSurface.getContext().commands.filter((c) => c.op === 'drawImage');
-  assert.deepEqual(ice[0].args.slice(1), [0, 144 - ICE_HEIGHT, 867, ICE_HEIGHT]);
+  assert.deepEqual(ice[0].args.slice(1), [0, 0, 867, 144]);
   engine.render({ phase: 'frozen', freezeProgress: 1, thawProgress: 0, sceneTime: 0, sceneName: 'fish', mirrored: true, theme: 'dark' });
   const mirrored = engine.actorCanvas.getContext().commands.filter((c) => c.op === 'drawImage').pop();
   assert.deepEqual(mirrored.args.slice(5), [577, 12, 290, 132]);
