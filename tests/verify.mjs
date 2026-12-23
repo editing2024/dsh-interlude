@@ -1,27 +1,10 @@
-// Offline verification for dsh-interlude.
-// Covers draft detection, the idle/freeze/frozen/thaw state machine, hover
-// pausing, dismissal persistence, reduced-motion and forced-colors paths, plus
-// a no-throw smoke pass over the procedural drawing layers.
+// Deterministic regression suite for the independent Interlude state machine.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
 import {
-  InterludeController,
-  isEditableElement,
-  editorText,
-  emptyDraft,
-  getEditor,
-  isDismissTarget,
-  MODIFIER_KEYS,
+  InterludeController, TIMING, MODIFIER_KEYS,
+  isEditableElement, editorText, getEditor, emptyDraft, isDismissTarget,
 } from '../src/controller.js';
-import { renderScene, SCENES } from '../src/scenes.js';
-import { IceLayer } from '../src/ice.js';
-import { paletteFor } from '../src/palette.js';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.dirname(here);
 let passed = 0;
 function ok(name, fn) {
   fn();
@@ -31,26 +14,24 @@ function ok(name, fn) {
 
 class FakeEnv {
   constructor() { this.now = 0; this.seq = 0; this.timers = []; this.rafs = new Map(); }
-  setTimeout(fn, ms) { const t = { fn, ms, due: this.now + ms, cancelled: false, fired: false }; this.timers.push(t); return t; }
-  clearTimeout(t) { if (t) t.cancelled = true; }
+  setTimeout(fn, ms) { const timer = { fn, ms, due: this.now + ms, cancelled: false, fired: false }; this.timers.push(timer); return timer; }
+  clearTimeout(timer) { if (timer) timer.cancelled = true; }
   raf(cb) { const id = ++this.seq; this.rafs.set(id, cb); return id; }
   caf(id) { this.rafs.delete(id); }
   devicePixelRatio() { return 1; }
-  getComputedStyle() { return null; }
+  getComputedStyle() { return { borderTopLeftRadius: '12px' }; }
   activeElement() { return null; }
   pump(ms) {
-    for (let i = 0; i < ms;) {
-      const step = Math.min(16, ms - i);
-      i += step;
+    for (let done = 0; done < ms;) {
+      const step = Math.min(16, ms - done);
+      done += step;
       this.now += step;
-      // Only frames queued before this clock step run now. A timeout that
-      // schedules rAF must not also execute that new frame at the same instant.
-      const cbs = [...this.rafs.values()];
+      const callbacks = [...this.rafs.values()];
       this.rafs.clear();
-      for (const t of this.timers) {
-        if (!t.cancelled && !t.fired && t.due <= this.now) { t.fired = true; t.fn(); }
+      for (const timer of this.timers) {
+        if (!timer.cancelled && !timer.fired && timer.due <= this.now) { timer.fired = true; timer.fn(); }
       }
-      for (const cb of cbs) cb(this.now);
+      for (const cb of callbacks) cb(this.now);
     }
   }
 }
@@ -65,33 +46,51 @@ function fakeCard(editables = []) {
     querySelectorAll() { return editables; },
   };
 }
+
 function fakeRoot() {
+  return { dataset: {}, style: {}, classList: { toggle() {} }, closest() { return null; } };
+}
+
+function fakeEditable(text) {
+  return { isContentEditable: true, textContent: text, value: undefined, tagName: 'DIV', getAttribute: () => 'textbox' };
+}
+
+function fakeRenderer() {
+  const calls = [];
+  let scene = 'fish';
   return {
-    dataset: {},
-    style: {},
-    classList: { toggle() {} },
-    closest() { return null; },
+    calls,
+    begin() { scene = 'fish'; return { name: scene, mirrored: false }; },
+    duration(name) { return name === 'fish' ? 35 : 28; },
+    advance() { scene = scene === 'fish' ? 'kite' : 'fish'; return { name: scene, mirrored: false }; },
+    render(state) { calls.push({ ...state }); },
+    reset() { calls.push({ reset: true }); },
   };
 }
-function fakeEditable(text) {
-  return { isContentEditable: true, textContent: text, value: undefined, tagName: 'DIV', getAttribute() { return 'textbox'; } };
-}
+
 function makeController(options = {}) {
   const env = new FakeEnv();
-  const store = new Map();
+  const store = new Map(options.initialStore || []);
+  const renderer = options.renderer || fakeRenderer();
   const controller = new InterludeController(fakeRoot(), {
     card: fakeCard(options.editables || []),
     env,
-    readStorage: (k) => store.get(k) === 'true',
-    writeStorage: (k, v) => { if (v) store.set(k, 'true'); else store.delete(k); },
+    renderer,
+    random: options.random || (() => 0.25),
+    readStorage: (key) => store.get(key) === 'true',
+    writeStorage: (key, value) => { if (value) store.set(key, 'true'); else store.delete(key); },
     ...options.controller,
   });
   controller.width = 693;
   controller.height = 104;
   controller.radius = 12;
   controller.dpr = 1;
-  return { controller, env, store };
+  return { controller, env, store, renderer };
 }
+
+ok('timing contract matches the observed idle/freeze/thaw durations', () => {
+  assert.deepEqual(TIMING, { idleMs: 6000, freezeMs: 5500, thawMs: 800, framesPerSecond: 30 });
+});
 
 ok('editable detection covers contenteditable, textarea, input and role=textbox', () => {
   assert.equal(isEditableElement(fakeEditable('')), true);
@@ -102,224 +101,209 @@ ok('editable detection covers contenteditable, textarea, input and role=textbox'
   assert.equal(isEditableElement(null), false);
 });
 
-ok('editorText strips zero-width spaces and emptyDraft follows every editable', () => {
-  const a = fakeEditable('\u200b');
+ok('editorText strips zero-width spaces and emptyDraft checks every editable', () => {
+  const a = fakeEditable('\u200b\ufeff');
   const b = fakeEditable('');
   assert.equal(editorText(a), '');
   assert.equal(emptyDraft(fakeCard([a, b])), true);
   b.textContent = '冬';
   assert.equal(emptyDraft(fakeCard([a, b])), false);
-  assert.equal(emptyDraft(fakeCard([fakeEditable('\u200b')])), true);
 });
 
-ok('getEditor prefers a contained preferred editor then textarea then editable', () => {
+ok('getEditor prefers the tracked editor then textarea then editable', () => {
   const preferred = fakeEditable('x');
-  const card = fakeCard([preferred]);
-  assert.equal(getEditor(card, preferred), preferred);
-  assert.equal(getEditor(card, fakeEditable('y')), preferred);
-  const ta = { tagName: 'TEXTAREA', value: '' };
-  const card2 = { contains: () => false, getElementsByTagName: () => [ta], querySelector: () => null };
-  assert.equal(getEditor(card2, null), ta);
+  assert.equal(getEditor(fakeCard([preferred]), preferred), preferred);
+  const textarea = { tagName: 'TEXTAREA', value: '' };
+  const card = { contains: () => false, getElementsByTagName: () => [textarea], querySelector: () => null };
+  assert.equal(getEditor(card, null), textarea);
 });
 
-ok('isDismissTarget only matches descendants of the button', () => {
+ok('isDismissTarget only matches descendants of the close button', () => {
   const button = { contains: (el) => el === 'icon' };
   assert.equal(isDismissTarget('icon', button), true);
   assert.equal(isDismissTarget('other', button), false);
   assert.equal(isDismissTarget('icon', null), false);
 });
 
-ok('modifier key set excludes printable keys used for wake', () => {
-  assert.equal(MODIFIER_KEYS.has('Tab'), true);
+ok('modifier keys never wake the scene by themselves', () => {
+  for (const key of ['Alt', 'CapsLock', 'Control', 'Meta', 'Shift', 'Tab']) assert.equal(MODIFIER_KEYS.has(key), true);
   assert.equal(MODIFIER_KEYS.has('a'), false);
   assert.equal(MODIFIER_KEYS.has('Enter'), false);
 });
 
-ok('idle 6000ms freezes over 5500ms then stays frozen until wake', () => {
+ok('hover starts the 6000ms idle timer, then 5500ms freeze reaches frozen', () => {
   const { controller, env } = makeController();
   controller.start();
-  assert.equal(controller.state, 'waiting');
+  assert.equal(controller.phase, 'waiting');
+  controller.hoverActivity();
   env.pump(5999);
-  assert.equal(controller.state, 'waiting');
-  env.pump(1);
-  assert.equal(controller.state, 'freezing');
-  env.pump(5488);
-  assert.equal(controller.state, 'freezing');
+  assert.equal(controller.phase, 'waiting');
   env.pump(16);
-  assert.equal(controller.state, 'frozen');
-  assert.equal(controller.eE, 1);
-  env.pump(5000);
-  assert.equal(controller.state, 'frozen');
-  controller.wake('pointer', { x: 1, y: 1 });
-  assert.equal(controller.state, 'thawing');
+  assert.equal(controller.phase, 'freezing');
+  env.pump(5484);
+  assert.equal(controller.phase, 'freezing');
+  env.pump(64);
+  assert.equal(controller.phase, 'frozen');
+  assert.equal(controller.freezeProgress, 1);
 });
 
-ok('thaw completes in 800ms and returns to waiting with a fresh idle timer', () => {
-  const { controller, env } = makeController();
-  controller.start();
-  env.pump(6000 + 5500);
-  assert.equal(controller.state, 'frozen');
-  controller.wake('keyboard');
-  env.pump(784);
-  assert.equal(controller.state, 'thawing');
-  env.pump(16);
-  assert.equal(controller.state, 'waiting');
-  assert.equal(controller.eE, 0);
-  assert.equal(controller.mD, 0);
-  assert.equal(controller.qb, true);
-});
-
-ok('non-empty draft prevents freezing and re-arms the idle timer', () => {
+ok('a non-empty draft keeps rearming and blocks freezing until cleared', () => {
   const editor = fakeEditable('draft');
   const { controller, env } = makeController({ editables: [editor] });
   controller.setPreferredEditor(editor);
   controller.start();
-  env.pump(6000);
-  assert.equal(controller.state, 'waiting');
-  assert.notEqual(controller.waitTimer, undefined);
-  editor.textContent = '';
-  env.pump(6000);
-  assert.equal(controller.state, 'freezing');
-});
-
-ok('hover during frozen pauses actor time and dims; leave resumes', () => {
-  const { controller, env } = makeController();
-  controller.start();
-  env.pump(6000 + 5500);
-  assert.equal(controller.state, 'frozen');
-  const before = controller.sceneElapsed;
   controller.hoverActivity();
-  assert.equal(controller.Pa, true);
-  assert.equal(controller.paused, true);
-  env.pump(500);
-  assert.equal(controller.sceneElapsed, before);
-  controller.hoverLeave();
-  assert.equal(controller.Pa, false);
-  assert.equal(controller.paused, false);
-  env.pump(100);
-  assert.ok(controller.sceneElapsed > before);
+  env.pump(12000);
+  assert.equal(controller.phase, 'waiting');
+  assert.notEqual(controller.idleTimer, undefined);
+  editor.textContent = '';
+  env.pump(7000);
+  assert.notEqual(controller.phase, 'waiting');
 });
 
-ok('pointer still over card after thaw blocks refreeze until leave', () => {
+ok('hover pause freezes actor time and dims; leaving resumes both', () => {
   const { controller, env } = makeController();
   controller.start();
+  controller.hoverActivity();
   env.pump(6000 + 5500);
-  controller.pointerDownInCard({ x: 0, y: 0 });
-  assert.equal(controller.state, 'thawing');
-  env.pump(800);
-  assert.equal(controller.state, 'waiting');
-  assert.equal(controller.nAa, true);
-  assert.equal(controller.waitTimer, undefined);
+  assert.equal(controller.phase, 'frozen');
+  const before = controller.sceneTime;
+  assert.equal(controller.isPaused, true);
+  env.pump(500);
+  assert.equal(controller.sceneTime, before);
+  assert.ok(controller.dimLevel > 0.9);
   controller.hoverLeave();
-  assert.notEqual(controller.waitTimer, undefined);
+  assert.equal(controller.isPaused, false);
+  env.pump(200);
+  assert.ok(controller.sceneTime > before);
+  assert.ok(controller.dimLevel < 0.2);
 });
 
-ok('wake during waiting only rearms and never skips the idle delay', () => {
+ok('pointer leave cancels the idle timer until hover returns', () => {
   const { controller, env } = makeController();
   controller.start();
+  controller.hoverActivity();
+  env.pump(3000);
+  controller.hoverLeave();
+  env.pump(10000);
+  assert.equal(controller.phase, 'waiting');
+  controller.hoverActivity();
+  env.pump(6000);
+  assert.equal(controller.phase, 'freezing');
+});
+
+ok('wake from frozen melts in 800ms and blocks refreeze while pointer stays', () => {
+  const { controller, env, renderer } = makeController();
+  controller.start();
+  controller.hoverActivity();
+  env.pump(6000 + 5500);
+  controller.pointerDownInCard({ x: 1, y: 1 });
+  assert.equal(controller.phase, 'thawing');
+  env.pump(784);
+  assert.equal(controller.phase, 'thawing');
+  env.pump(32);
+  assert.equal(controller.phase, 'waiting');
+  assert.equal(controller.freezeProgress, 0);
+  assert.equal(controller.thawProgress, 0);
+  assert.equal(controller.blockRearmUntilLeave, true);
+  assert.equal(controller.idleTimer, undefined);
+  assert.ok(renderer.calls.some((call) => call.reset === true));
+  controller.hoverLeave();
+  controller.hoverActivity();
+  assert.notEqual(controller.idleTimer, undefined);
+});
+
+ok('wake while waiting only rearms and never skips the idle delay', () => {
+  const { controller, env } = makeController();
+  controller.start();
+  controller.hoverActivity();
   env.pump(3000);
   controller.wake('keyboard');
   env.pump(3000);
-  assert.equal(controller.state, 'waiting');
+  assert.equal(controller.phase, 'waiting');
   env.pump(3000);
-  assert.equal(controller.state, 'freezing');
+  assert.equal(controller.phase, 'freezing');
 });
 
-ok('dismiss writes its own storage key, reads the legacy key, and stops forever', () => {
-  const legacy = makeController({ controller: { legacyStorageKey: 'ais_frozen_lake_dismissed' } });
-  legacy.store.set('ais_frozen_lake_dismissed', 'true');
-  const legacyController = new InterludeController(fakeRoot(), {
-    card: fakeCard(), env: new FakeEnv(),
-    readStorage: (k) => legacy.store.get(k) === 'true',
-    writeStorage: (k, v) => { if (v) legacy.store.set(k, 'true'); else legacy.store.delete(k); },
-    storageKey: 'dsh-interlude:dismissed',
-  });
-  assert.equal(legacyController.dismissed, true);
+ok('dismiss writes both storage keys and suppresses the scene after reload', () => {
   const { controller, env, store } = makeController();
   controller.start();
+  controller.hoverActivity();
   env.pump(6000 + 5500);
   controller.dismiss();
-  assert.equal(controller.state, 'dismissed');
+  assert.equal(controller.phase, 'dismissed');
+  assert.equal(store.get('ais_frozen_lake_dismissed'), 'true');
   assert.equal(store.get('dsh-interlude:dismissed'), 'true');
   env.pump(20000);
-  assert.equal(controller.state, 'dismissed');
+  assert.equal(controller.phase, 'dismissed');
+  const reloaded = makeController({ initialStore: [['ais_frozen_lake_dismissed', 'true']] });
+  assert.equal(reloaded.controller.dismissed, true);
 });
 
-ok('reduced motion freezes immediately on the idle timer', () => {
+ok('reduced motion enters frozen immediately after the idle delay', () => {
   const { controller, env } = makeController({ controller: { reduceMotion: true } });
   controller.start();
+  controller.hoverActivity();
   env.pump(6000);
-  assert.equal(controller.state, 'frozen');
-  assert.equal(controller.eE, 1);
+  assert.equal(controller.phase, 'frozen');
+  assert.equal(controller.freezeProgress, 1);
 });
 
 ok('forced colors reset an active scene back to waiting', () => {
   const { controller, env } = makeController();
   controller.start();
+  controller.hoverActivity();
   env.pump(6000 + 5500);
-  assert.equal(controller.state, 'frozen');
+  assert.equal(controller.phase, 'frozen');
   controller.setForcedColors(true);
-  assert.equal(controller.state, 'waiting');
+  assert.equal(controller.phase, 'waiting');
   assert.equal(controller.forcedColors, true);
 });
 
-ok('visibility loss cancels timers and raf until visible again', () => {
+ok('visibility loss cancels timers and frames until visible again', () => {
   const { controller, env } = makeController();
   controller.start();
+  controller.hoverActivity();
   env.pump(3000);
   controller.setVisible(false);
   env.pump(10000);
-  assert.equal(controller.state, 'waiting');
+  assert.equal(controller.phase, 'waiting');
   controller.setVisible(true);
   env.pump(6000);
-  assert.equal(controller.state, 'freezing');
+  assert.equal(controller.phase, 'freezing');
 });
 
-function fakeCanvas() {
-  const canvas = { width: 0, height: 0, style: {}, classList: { toggle() {} } };
-  const ctx = new Proxy({}, {
-    get(target, prop) {
-      if (prop === 'canvas') return canvas;
-      if (prop === 'createLinearGradient' || prop === 'createRadialGradient') return () => ({ addColorStop() {} });
-      if (prop === 'getImageData') return () => ({ data: new Uint8ClampedArray(4) });
-      return (...args) => undefined;
-    },
-    set() { return true; },
-  });
-  canvas.getContext = () => ctx;
-  return canvas;
-}
-
-ok('drawing layers execute for all four scenes in both themes without throwing', () => {
-  assert.equal(SCENES.length, 4);
-  for (const theme of ['dark', 'light']) {
-    const palette = paletteFor(theme);
-    for (let i = 0; i < SCENES.length; i++) {
-      const lake = fakeCanvas();
-      const actor = fakeCanvas();
-      new IceLayer(20261215).render(lake, 693, 160, 1, palette, 1, 12);
-      renderScene(actor, 693, 160, 1, palette, i, 3.25, 20261215, 0.5);
-    }
-  }
+ok('scene rotation advances when the current clip reaches its duration', () => {
+  const { controller, env } = makeController();
+  controller.start();
+  controller.hoverActivity();
+  env.pump(6000 + 5500);
+  controller.hoverLeave();
+  env.pump(35000);
+  assert.equal(controller.sceneName, 'fish');
+  assert.ok(controller.sceneTime >= 34 && controller.sceneTime < 35);
 });
 
-ok('controller render path is safe with stub canvases', () => {
-  const { controller } = makeController();
-  controller.lakeCanvas = fakeCanvas();
-  controller.actorCanvas = fakeCanvas();
-  controller.eE = 1;
-  controller.mD = 0.25;
-  controller.state = 'thawing';
-  controller.render();
+ok('theme changes reach the renderer without disturbing the phase', () => {
+  const { controller, env, renderer } = makeController();
+  controller.start();
+  controller.hoverActivity();
+  env.pump(6000 + 5500);
+  controller.setTheme('light');
+  const last = renderer.calls[renderer.calls.length - 1];
+  assert.equal(last.theme, 'light');
+  assert.equal(controller.phase, 'frozen');
 });
 
-ok('build emits the verified parity client', () => {
-  execFileSync(process.execPath, [path.join(root, 'scripts', 'build.mjs')], { cwd: root, stdio: 'pipe' });
-  const client = readFileSync(path.join(root, 'client.js'), 'utf8');
-  assert.match(client, /id:"dsh-interlude"/);
-  assert.match(client, /id:"interlude-rink"/);
-  assert.doesNotMatch(client, /dsh-winter-composer|@local\/dsh-winter-composer|id:"winter-rink"/);
-  execFileSync(process.execPath, ['--check', path.join(root, 'client.js')], { cwd: root, stdio: 'pipe' });
+ok('dispose cancels all pending work', () => {
+  const { controller, env } = makeController();
+  controller.start();
+  controller.hoverActivity();
+  env.pump(3000);
+  controller.dispose();
+  env.pump(20000);
+  assert.equal(controller.phase, 'waiting');
+  assert.equal(env.rafs.size, 0);
 });
 
 console.log(`verify: ${passed} checks passed`);

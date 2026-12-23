@@ -1,23 +1,88 @@
-// Build the DSH single-file web client from the verified parity runtime.
+// Build the DSH single-file web client from independent source modules and
+// the local frame atlas. No external network assets or host source code.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const dir = path.dirname(fileURLToPath(import.meta.url));
-const root = path.dirname(dir);
+const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
+const root = path.dirname(scriptsDir);
 const target = path.join(root, 'client.js');
-const source = readFileSync(path.join(root, 'src', 'parity-runtime.js'), 'utf8');
+const checkOnly = process.argv.includes('--check');
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 if (pkg.name !== 'dsh-interlude') throw Error('Expected the confirmed package name dsh-interlude');
-if (!source.includes('id:"dsh-interlude"')) throw Error('Parity runtime module id mismatch');
-if (!source.includes('id:"interlude-rink"')) throw Error('Parity runtime slot id mismatch');
-if (/dsh-winter-composer|@local\/dsh-winter-composer|id:"winter-rink"/.test(source)) throw Error('Legacy identifier found in parity runtime');
+
+function moduleSource(name) {
+  const text = readFileSync(path.join(root, 'src', name), 'utf8');
+  return text
+    .replace(/^import\s+[^\n]+;\s*$/gm, '')
+    .replace(/^export\s+(?=(const|let|var|function|class)\b)/gm, '')
+    .replace(/^export\s*\{[^}]*\};?\s*$/gm, '');
+}
+
+function loadAssets() {
+  const assetDir = path.join(root, 'assets');
+  const scenes = {};
+  for (const name of ['fish', 'kite', 'hockey', 'skate', 'skate2']) {
+    scenes[name] = JSON.parse(readFileSync(path.join(assetDir, `${name}.json`), 'utf8'));
+    if (!Array.isArray(scenes[name].pages) || !scenes[name].pages.length) {
+      throw Error(`Missing atlas pages: ${name}`);
+    }
+  }
+  return {
+    ...scenes,
+    ice: readFileSync(path.join(assetDir, 'ice.png')).toString('base64'),
+    frost: readFileSync(path.join(assetDir, 'frost.png')).toString('base64'),
+  };
+}
+
+const controller = moduleSource('controller.js');
+const engine = moduleSource('engine.js');
+const host = moduleSource('host.js');
+const assetsLiteral = JSON.stringify(loadAssets());
+
+const client = `window.__ModuleLoader__.load({
+  id: "dsh-interlude",
+  factory(require){
+    "use strict";
+    const React = require("react");
+    const ASSETS = ${assetsLiteral};
+
+${controller}
+${engine}
+${host}
+
+    return { inject: ["slots"], apply(ctx) {
+      const name = "conversation.input.overlay";
+      ctx.slots.inject(name, () => ctx.slots.register({ name, id: "interlude-rink", order: 20 }, Interlude));
+    }};
+  }
+});
+`;
+
+const forbidden = [
+  /winterIconFontBase64/,
+  /d09GMgAB/,
+  /dsh-winter-composer/,
+  /id:"winter-rink"/,
+  /__WinterRuntime/,
+  /source-ZgM5id/,
+];
+for (const pattern of forbidden) {
+  if (pattern.test(client)) throw Error(`Forbidden extracted runtime marker matched: ${pattern}`);
+}
+
+const sha256 = createHash('sha256').update(client).digest('hex');
 const previous = existsSync(target) ? readFileSync(target, 'utf8') : null;
-const sha256 = createHash('sha256').update(source).digest('hex');
-if (previous === source) {
-  console.log(JSON.stringify({ changed: false, length: source.length, sha256 }));
+if (checkOnly) {
+  if (previous !== client) throw Error('client.js is stale; run npm run build');
+  execFileSync(process.execPath, ['--check', target], { stdio: 'pipe' });
+  console.log(JSON.stringify({ ok: true, length: client.length, sha256 }));
+} else if (previous === client) {
+  console.log(JSON.stringify({ changed: false, length: client.length, sha256 }));
 } else {
-  writeFileSync(target, source);
-  console.log(JSON.stringify({ changed: true, length: source.length, sha256 }));
+  writeFileSync(target, client);
+  execFileSync(process.execPath, ['--check', target], { stdio: 'pipe' });
+  console.log(JSON.stringify({ changed: true, length: client.length, sha256 }));
 }

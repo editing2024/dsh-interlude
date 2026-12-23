@@ -1,15 +1,15 @@
 # 间奏 Interlude · 实现细节
 
-渲染核心来自此前对原版行为对齐并经实机验证的 0.2.8 构建，位于 `src/parity-runtime.js`；`client.js` 由它直接生成。
+0.3.0 使用帧图集渲染：`src/engine.js` 的 `AtlasEngine` 管理 WebP 帧页加载、按 30 fps 选帧、场景轮换、镜像与冰面合成；`src/controller.js` 管理等待/结冰/冻结/融化状态与事件；`src/host.js` 负责 DSH React 客户端接线。
 
 ## 验证
 
-- 确定性回归 12/12 通过；16 组画布逐像素对照差异 0。
-- 冻结后卡片、画布、按钮位置与令牌按原版取值；点击、刷新持久化、输入与清空通过。
-- 0.2.0 新增产物一致性校验：`tests/parity.mjs` 确认 `client.js` 与验证核心逐字一致，并通过 `node --check`。
+- `npm test`：控制器时序与输入判定 19 项、引擎帧选择与分层合成 9 项、构建产物一致性及第三方字体/运行时守卫全部通过。
+- 原版 `player.js` 冻结态悬停语义：`ice-lake-canvas.is-dimmed{opacity:.22}`、`ice-actor-canvas.is-dimmed{opacity:0}`；候选以两层 canvas 对齐。
+- 图集起始帧按原版 `skip-in` 逻辑（首个可见姿态回溯 0.35 秒 = 11 帧）在 opacity > 0.35 阈值下量测：fish 0、hockey 4、kite 22、skate 2、skate2 1。
 
 ## 已知差异
 
-- 悬浮提示为 CSS 复现，不是 Angular Material 的 `matTooltip`；出现延迟与字体未与线上逐帧对照。
-- 浅色主题令牌已按原版取值，但只在独立测试页验证级联；真实 DSH 浅色主题未逐帧实机截图。
-- 折射滤镜沿用验证实现，尚未与线上原版在同一背景下逐像素对照。
+- 折射滤镜尚未与线上原版在同一背景下逐像素对照。
+- 悬浮提示为 CSS 复现，不是 Angular Material 的 `matTooltip`；浅色主题未逐帧实机截图。
+- 图集帧页与冰面/霜花纹理的画面来源为 Google AI Studio 彩蛋，公开再分发权限未获原权利人确认。
