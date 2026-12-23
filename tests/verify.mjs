@@ -209,15 +209,9 @@ ok('dim classes follow hover pause immediately', () => {
   assert.equal(actor.classList.state['is-dimmed'], false);
 });
 
-ok('pointer leave cancels the idle timer until hover returns', () => {
+ok('idle timer arms on mount without click or hover, matching Google AI Studio', () => {
   const { controller, env } = makeController();
   controller.start();
-  controller.hoverActivity();
-  env.pump(3000);
-  controller.hoverLeave();
-  env.pump(10000);
-  assert.equal(controller.phase, 'waiting');
-  controller.hoverActivity();
   env.pump(6000);
   assert.equal(controller.phase, 'freezing');
 });
@@ -240,6 +234,8 @@ ok('wake from frozen melts in 800ms and blocks refreeze while pointer stays', ()
   assert.ok(renderer.calls.some((call) => call.reset === true));
   controller.hoverLeave();
   controller.hoverActivity();
+  assert.equal(controller.idleTimer, undefined);
+  controller.hoverLeave();
   assert.notEqual(controller.idleTimer, undefined);
 });
 

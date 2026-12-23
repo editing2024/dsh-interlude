@@ -144,8 +144,10 @@ class InterludeController {
   }
 
   canScheduleIdle() {
-    return this.phase === 'waiting' && this.active() && !this.dismissed && this.isHovered &&
-      !this.blockRearmUntilLeave;
+    // Original runtime arms the 6s idle timer on mount without any click or hover;
+    // after a thaw it only defers rearming while the pointer remains inside the card.
+    return this.phase === 'waiting' && this.active() && !this.dismissed &&
+      !(this.blockRearmUntilLeave && this.isPointerInside);
   }
 
   canIdle() {
@@ -293,7 +295,7 @@ class InterludeController {
       this.actorCanvas.classList.toggle('is-dimmed', this.isPaused);
     }
     const showClose = (this.phase === 'freezing' || this.phase === 'frozen') && !this.dismissed &&
-      (this.noHover || this.isHovered);
+      (this.noHover || this.isPointerInside);
     if (this.closeButton && this.closeButton.classList) this.closeButton.classList.toggle('is-visible', showClose);
     if (this.refract && this.refract.style) {
       const strength = Math.max(0, this.freezeProgress * (1 - this.thawProgress) - (this.isPaused ? 0.45 : 0));
@@ -315,7 +317,7 @@ class InterludeController {
     this.sceneTime = 0;
     this.dimLevel = 0;
     this.isPaused = false;
-    this.blockRearmUntilLeave = this.isHovered || this.isPointerInside;
+    this.blockRearmUntilLeave = true;
     if (this.renderer) this.renderer.reset();
     this.setPhase('waiting');
   }
@@ -339,7 +341,6 @@ class InterludeController {
   hoverLeave() {
     this.isHovered = false;
     this.isPointerInside = false;
-    this.blockRearmUntilLeave = false;
     this.isPaused = false;
     if (this.phase === 'waiting') this.scheduleIdle();
     else this.syncAnimation();
