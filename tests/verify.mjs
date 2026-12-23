@@ -4,6 +4,7 @@ import {
   InterludeController, TIMING, MODIFIER_KEYS,
   isEditableElement, editorText, getEditor, emptyDraft, isDismissTarget,
 } from '../src/controller.js';
+import { AtlasEngine, TOP_EXTENSION, ICE_HEIGHT, STAGE_WIDTH } from '../src/engine.js';
 
 let passed = 0;
 function ok(name, fn) {
@@ -179,6 +180,35 @@ ok('hover pause freezes actor time and dims; leaving resumes both', () => {
   assert.ok(controller.dimLevel < 0.2);
 });
 
+ok('unhovered freezing advances scene time like the original runtime step()', () => {
+  const { controller, env } = makeController();
+  controller.start();
+  controller.hoverActivity();
+  env.pump(6000);
+  assert.equal(controller.phase, 'freezing');
+  controller.hoverLeave();
+  env.pump(5500);
+  assert.equal(controller.phase, 'frozen');
+  assert.ok(controller.sceneTime > 5, 'sceneTime should advance during freezing');
+});
+
+ok('dim classes follow hover pause immediately', () => {
+  const { controller, env } = makeController();
+  const lake = { classList: { state: {}, toggle(name, on) { this.state[name] = on; } } };
+  const actor = { classList: { state: {}, toggle(name, on) { this.state[name] = on; } } };
+  controller.lakeCanvas = lake;
+  controller.actorCanvas = actor;
+  controller.start();
+  controller.hoverActivity();
+  env.pump(6000);
+  assert.equal(controller.phase, 'freezing');
+  assert.equal(lake.classList.state['is-dimmed'], true);
+  assert.equal(actor.classList.state['is-dimmed'], true);
+  controller.hoverLeave();
+  assert.equal(lake.classList.state['is-dimmed'], false);
+  assert.equal(actor.classList.state['is-dimmed'], false);
+});
+
 ok('pointer leave cancels the idle timer until hover returns', () => {
   const { controller, env } = makeController();
   controller.start();
@@ -304,6 +334,72 @@ ok('dispose cancels all pending work', () => {
   env.pump(20000);
   assert.equal(controller.phase, 'waiting');
   assert.equal(env.rafs.size, 0);
+});
+
+function recordingCanvas() {
+  const commands = [];
+  const ctx = {
+    commands,
+    setTransform(...args) { commands.push({ op: 'setTransform', args }); },
+    clearRect(...args) { commands.push({ op: 'clearRect', args }); },
+    drawImage(...args) { commands.push({ op: 'drawImage', args }); },
+    save() { commands.push({ op: 'save' }); },
+    restore() { commands.push({ op: 'restore' }); },
+    translate(...args) { commands.push({ op: 'translate', args }); },
+    scale(...args) { commands.push({ op: 'scale', args }); },
+    createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
+    putImageData() {},
+  };
+  return { width: 0, height: 0, getContext: () => ctx };
+}
+
+ok('canvases use real card size plus the 56px top extension at native DPR', () => {
+  const engine = new AtlasEngine({ ice: '', frost: '' }, {
+    imageFactory: () => ({ naturalWidth: 1, naturalHeight: 1, onload: null, src: '' }),
+    canvasFactory: recordingCanvas,
+  });
+  engine.canvas = recordingCanvas();
+  engine.actorCanvas = recordingCanvas();
+  assert.equal(engine.resize(867, 144, 1, 12), true);
+  assert.equal(engine.canvas.width, 867);
+  assert.equal(engine.canvas.height, 144 + TOP_EXTENSION);
+  assert.equal(engine.actorCanvas.width, 867);
+  assert.equal(engine.actorCanvas.height, 144 + TOP_EXTENSION);
+  assert.equal(engine.resize(867, 144, 1, 12), false);
+  assert.equal(engine.resize(693, 104, 2, 8), true);
+  assert.equal(engine.canvas.width, 1386);
+  assert.equal(engine.canvas.height, (104 + TOP_EXTENSION) * 2);
+});
+
+ok('resident frames are native 1:1, anchored to the stage bottom-right corner', () => {
+  let imageCounter = 0;
+  const engine = new AtlasEngine({
+    ice: '', frost: '',
+    fish: { x: 930, y: 100, w: 290, h: 132, pages: ['page0'] },
+  }, {
+    imageFactory: () => ({ naturalWidth: 1450, naturalHeight: 792, onload: null, src: '' }),
+    canvasFactory: recordingCanvas,
+  });
+  engine.canvas = recordingCanvas();
+  engine.actorCanvas = recordingCanvas();
+  engine.resize(867, 144, 1, 12);
+  engine.render({ phase: 'frozen', freezeProgress: 1, thawProgress: 0, sceneTime: 0, sceneName: 'fish', mirrored: false, theme: 'dark' });
+  const actor = engine.actorCanvas.getContext().commands;
+  assert.deepEqual(actor.find((c) => c.op === 'setTransform' && c.args[5] === TOP_EXTENSION).args, [1, 0, 0, 1, 0, TOP_EXTENSION]);
+  const draws = actor.filter((c) => c.op === 'drawImage');
+  assert.equal(draws.length, 1);
+  assert.deepEqual(draws[0].args.slice(5), [930 + (867 - STAGE_WIDTH), 100 + (144 - 232), 290, 132]);
+  const lake = engine.canvas.getContext().commands.filter((c) => c.op === 'drawImage');
+  assert.equal(lake.length, 1);
+  assert.deepEqual(lake[0].args.slice(1), [0, 0]);
+  const ice = engine.iceSurface.getContext().commands.filter((c) => c.op === 'drawImage');
+  assert.deepEqual(ice[0].args.slice(1), [0, 144 - ICE_HEIGHT, 867, ICE_HEIGHT]);
+  engine.render({ phase: 'frozen', freezeProgress: 1, thawProgress: 0, sceneTime: 0, sceneName: 'fish', mirrored: true, theme: 'dark' });
+  const mirrored = engine.actorCanvas.getContext().commands.filter((c) => c.op === 'drawImage').pop();
+  assert.deepEqual(mirrored.args.slice(5), [577, 12, 290, 132]);
+  const cmds = engine.actorCanvas.getContext().commands;
+  assert.ok(cmds.some((c) => c.op === 'translate' && c.args[0] === 867));
+  assert.ok(cmds.some((c) => c.op === 'scale' && c.args[0] === -1 && c.args[1] === 1));
 });
 
 console.log(`verify: ${passed} checks passed`);

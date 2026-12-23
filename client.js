@@ -236,17 +236,18 @@ class InterludeController {
         this.freezeProgress = 1;
         this.setPhase('frozen');
       }
-    } else if (this.phase === 'frozen') {
-      if (!this.isPaused && !this.reduceMotion) {
-        this.sceneTime += delta / 1000;
-        const duration = this.renderer ? this.renderer.duration(this.sceneName) : Infinity;
-        if (duration > 0 && this.sceneTime >= duration) {
-          this.sceneTime -= duration;
-          const next = this.renderer ? this.renderer.advance(this.random) : null;
-          if (next) {
-            this.sceneName = next.name;
-            this.mirrored = next.mirrored;
-          }
+    }
+    // The original runtime calls controller.step(dt/1000) throughout freezing
+    // and frozen, pausing only while hovered; the atlas advances on the same clock.
+    if ((this.phase === 'freezing' || this.phase === 'frozen') && !this.isPaused && !this.reduceMotion) {
+      this.sceneTime += delta / 1000;
+      const duration = this.renderer ? this.renderer.duration(this.sceneName) : Infinity;
+      if (duration > 0 && this.sceneTime >= duration) {
+        this.sceneTime -= duration;
+        const next = this.renderer ? this.renderer.advance(this.random) : null;
+        if (next) {
+          this.sceneName = next.name;
+          this.mirrored = next.mirrored;
         }
       }
     } else if (this.phase === 'thawing') {
@@ -286,10 +287,10 @@ class InterludeController {
     this.root.dataset.interludeScene = this.sceneName;
     if (this.root.classList) this.root.classList.toggle('is-light', this.theme === 'light');
     if (this.lakeCanvas && this.lakeCanvas.classList) {
-      this.lakeCanvas.classList.toggle('is-dimmed', this.dimLevel > 0.35);
+      this.lakeCanvas.classList.toggle('is-dimmed', this.isPaused);
     }
     if (this.actorCanvas && this.actorCanvas.classList) {
-      this.actorCanvas.classList.toggle('is-dimmed', this.dimLevel > 0.35);
+      this.actorCanvas.classList.toggle('is-dimmed', this.isPaused);
     }
     const showClose = (this.phase === 'freezing' || this.phase === 'frozen') && !this.dismissed &&
       (this.noHover || this.isHovered);
@@ -423,7 +424,13 @@ class InterludeController {
     this.radius = radius;
     this.dpr = dpr;
     if (this.root.style) this.root.style.borderRadius = `${radius}px`;
-    if (changed) this.syncAnimation();
+    if (changed) {
+      if (this.renderer && typeof this.renderer.resize === 'function') {
+        this.renderer.resize(width, height, dpr, radius);
+      }
+      this.render();
+      this.syncAnimation();
+    }
   }
 
   start() {
@@ -453,6 +460,8 @@ class InterludeController {
 
 const STAGE_WIDTH = 1220;
 const STAGE_HEIGHT = 232;
+const TOP_EXTENSION = 56;
+const ICE_HEIGHT = 132;
 const FRAMES_PER_PAGE = 30;
 const FRAME_COLUMNS = 5;
 const MASK_WIDTH = 244;
@@ -484,6 +493,10 @@ class AtlasEngine {
     this.onAssetLoad = options.onAssetLoad || (() => {});
     this.canvas = null;
     this.actorCanvas = null;
+    this.width = STAGE_WIDTH;
+    this.height = STAGE_HEIGHT;
+    this.dpr = 1;
+    this.radius = 0;
     this.sceneName = null;
     this.mirrored = false;
     this.cache = new Map();
@@ -517,6 +530,27 @@ class AtlasEngine {
     const luminance = new Uint8Array(MASK_WIDTH * MASK_HEIGHT);
     for (let i = 0; i < luminance.length; i++) luminance[i] = data[i * 4];
     this.frostLuminance = luminance;
+  }
+
+  // Size the canvases to the real composer card plus the 56px top extension,
+  // keeping a 1:1 pixel map to the CSS layout instead of stretching a fixed stage.
+  resize(width, height, dpr = 1, radius = 0) {
+    const nextWidth = Math.max(1, Math.round(width || STAGE_WIDTH));
+    const nextHeight = Math.max(1, Math.round(height || STAGE_HEIGHT));
+    const nextDpr = Math.max(1, Math.min(2, dpr || 1));
+    if (this.width === nextWidth && this.height === nextHeight &&
+        this.dpr === nextDpr && this.radius === radius) return false;
+    this.width = nextWidth;
+    this.height = nextHeight;
+    this.dpr = nextDpr;
+    this.radius = radius;
+    this.iceSurface = null;
+    for (const canvas of [this.canvas, this.actorCanvas]) {
+      if (!canvas) continue;
+      canvas.width = Math.round(nextWidth * nextDpr);
+      canvas.height = Math.round((nextHeight + TOP_EXTENSION) * nextDpr);
+    }
+    return true;
   }
 
   page(name, index) {
@@ -576,18 +610,18 @@ class AtlasEngine {
     return { image: this.page(name, pageIndex), frame, pageIndex, scene };
   }
 
-  drawIce(context, freezeProgress, theme) {
+  drawIce(context, freezeProgress, theme, width = this.width, height = this.height) {
     if (!this.iceImage || !this.iceImage.naturalWidth) return;
     const surface = this.iceSurface || (this.iceSurface = this.canvasFactory());
-    if (surface.width !== STAGE_WIDTH || surface.height !== STAGE_HEIGHT) {
-      surface.width = STAGE_WIDTH;
-      surface.height = STAGE_HEIGHT;
+    if (surface.width !== width || surface.height !== height) {
+      surface.width = width;
+      surface.height = height;
     }
     const iceCtx = surface.getContext('2d');
     if (!iceCtx) return;
-    iceCtx.clearRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
+    iceCtx.clearRect(0, 0, width, height);
     iceCtx.globalCompositeOperation = 'source-over';
-    iceCtx.drawImage(this.iceImage, 0, 0, STAGE_WIDTH, STAGE_HEIGHT);
+    iceCtx.drawImage(this.iceImage, 0, height - ICE_HEIGHT, width, ICE_HEIGHT);
     if (freezeProgress < 1 && this.frostLuminance) {
       if (!this.maskSurface) this.maskSurface = this.canvasFactory();
       this.maskSurface.width = MASK_WIDTH;
@@ -606,36 +640,49 @@ class AtlasEngine {
         maskCtx.clearRect(0, 0, MASK_WIDTH, MASK_HEIGHT);
         maskCtx.putImageData(image, 0, 0);
         iceCtx.globalCompositeOperation = 'destination-in';
-        iceCtx.drawImage(this.maskSurface, 0, 0, STAGE_WIDTH, STAGE_HEIGHT);
+        iceCtx.drawImage(this.maskSurface, 0, 0, width, height);
         iceCtx.globalCompositeOperation = 'source-over';
       }
     }
     context.save();
-    context.globalAlpha = theme === 'light' ? 0.32 : 0.73;
+    context.globalAlpha = theme === 'light' ? 0.32 : 1;
     if (theme === 'light') context.filter = 'brightness(1.8) saturate(.6)';
     context.drawImage(surface, 0, 0);
     context.restore();
   }
 
   render(state) {
+    const width = this.width || STAGE_WIDTH;
+    const height = this.height || STAGE_HEIGHT;
+    const dpr = this.dpr || 1;
+    const targets = [];
     const lake = this.canvas && this.canvas.getContext ? this.canvas.getContext('2d') : null;
     const actorTarget = this.actorCanvas || this.canvas;
     const context = actorTarget && actorTarget.getContext ? actorTarget.getContext('2d') : (lake || null);
     if (!lake && !context) return;
-    if (lake) lake.clearRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
-    if (context && context !== lake) context.clearRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
+    for (const target of [lake, context]) {
+      if (!target || targets.includes(target)) continue;
+      targets.push(target);
+      target.setTransform(1, 0, 0, 1, 0, 0);
+      target.clearRect(0, 0, target.canvas ? target.canvas.width : width, target.canvas ? target.canvas.height : height + TOP_EXTENSION);
+      target.setTransform(dpr, 0, 0, dpr, 0, TOP_EXTENSION * dpr);
+    }
     const reveal = clamp01(state.freezeProgress * (1 - state.thawProgress));
-    if (reveal > 0 && lake) this.drawIce(lake, state.freezeProgress, state.theme);
-    else if (reveal > 0 && !this.actorCanvas && context) this.drawIce(context, state.freezeProgress, state.theme);
+    if (reveal > 0 && lake) this.drawIce(lake, state.freezeProgress, state.theme, width, height);
+    else if (reveal > 0 && !this.actorCanvas && context) this.drawIce(context, state.freezeProgress, state.theme, width, height);
     if (state.freezeProgress < 1 || state.sceneTime < 0 || state.thawProgress >= 1) return;
 
     const entry = this.frameAt(state.sceneName, state.sceneTime);
     if (!entry || !entry.image || !entry.image.naturalWidth) return;
     const { scene, image, frame } = entry;
+    // Anchor the 1220x232 design stage by its bottom-right corner so the
+    // resident frames stay at native 1:1 pixel size on every card width.
+    const dx = scene.x + (width - STAGE_WIDTH);
+    const dy = scene.y + (height - STAGE_HEIGHT);
     context.save();
     context.globalAlpha = 1 - clamp01(state.thawProgress);
     if (state.mirrored) {
-      context.translate(STAGE_WIDTH, 0);
+      context.translate(width, 0);
       context.scale(-1, 1);
     }
     context.drawImage(
@@ -643,7 +690,7 @@ class AtlasEngine {
       (frame % FRAME_COLUMNS) * scene.w,
       Math.floor(frame / FRAME_COLUMNS) * scene.h,
       scene.w, scene.h,
-      scene.x, scene.y, scene.w, scene.h
+      dx, dy, scene.w, scene.h
     );
     context.restore();
   }

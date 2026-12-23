@@ -29,6 +29,7 @@ function fakeCanvas() {
   const canvas = { width: 0, height: 0, calls: [] };
   const context = {
     save() {}, restore() {}, clearRect() {}, translate() {}, scale() {},
+    setTransform() {},
     drawImage(...args) { canvas.calls.push({ type: 'drawImage', args }); },
     createImageData(w, h) { return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }; },
     putImageData(image) { canvas.calls.push({ type: 'putImageData', image }); },

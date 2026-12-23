@@ -229,17 +229,18 @@ export class InterludeController {
         this.freezeProgress = 1;
         this.setPhase('frozen');
       }
-    } else if (this.phase === 'frozen') {
-      if (!this.isPaused && !this.reduceMotion) {
-        this.sceneTime += delta / 1000;
-        const duration = this.renderer ? this.renderer.duration(this.sceneName) : Infinity;
-        if (duration > 0 && this.sceneTime >= duration) {
-          this.sceneTime -= duration;
-          const next = this.renderer ? this.renderer.advance(this.random) : null;
-          if (next) {
-            this.sceneName = next.name;
-            this.mirrored = next.mirrored;
-          }
+    }
+    // The original runtime calls controller.step(dt/1000) throughout freezing
+    // and frozen, pausing only while hovered; the atlas advances on the same clock.
+    if ((this.phase === 'freezing' || this.phase === 'frozen') && !this.isPaused && !this.reduceMotion) {
+      this.sceneTime += delta / 1000;
+      const duration = this.renderer ? this.renderer.duration(this.sceneName) : Infinity;
+      if (duration > 0 && this.sceneTime >= duration) {
+        this.sceneTime -= duration;
+        const next = this.renderer ? this.renderer.advance(this.random) : null;
+        if (next) {
+          this.sceneName = next.name;
+          this.mirrored = next.mirrored;
         }
       }
     } else if (this.phase === 'thawing') {
@@ -279,10 +280,10 @@ export class InterludeController {
     this.root.dataset.interludeScene = this.sceneName;
     if (this.root.classList) this.root.classList.toggle('is-light', this.theme === 'light');
     if (this.lakeCanvas && this.lakeCanvas.classList) {
-      this.lakeCanvas.classList.toggle('is-dimmed', this.dimLevel > 0.35);
+      this.lakeCanvas.classList.toggle('is-dimmed', this.isPaused);
     }
     if (this.actorCanvas && this.actorCanvas.classList) {
-      this.actorCanvas.classList.toggle('is-dimmed', this.dimLevel > 0.35);
+      this.actorCanvas.classList.toggle('is-dimmed', this.isPaused);
     }
     const showClose = (this.phase === 'freezing' || this.phase === 'frozen') && !this.dismissed &&
       (this.noHover || this.isHovered);
@@ -416,7 +417,13 @@ export class InterludeController {
     this.radius = radius;
     this.dpr = dpr;
     if (this.root.style) this.root.style.borderRadius = `${radius}px`;
-    if (changed) this.syncAnimation();
+    if (changed) {
+      if (this.renderer && typeof this.renderer.resize === 'function') {
+        this.renderer.resize(width, height, dpr, radius);
+      }
+      this.render();
+      this.syncAnimation();
+    }
   }
 
   start() {
